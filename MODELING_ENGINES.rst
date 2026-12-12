@@ -171,7 +171,13 @@ Debye calculation for a molecular or non-periodic nanoparticle model::
 
 The adapter loads the structure through ``diffpy.structure``, selects
 ``PDFCalculator`` or ``DebyePDFCalculator``, validates returned arrays, and
-atomically writes a two-column ``r, G(r)`` file.
+atomically writes a two-column ``r, G(r)`` file. Debye mode treats the supplied
+sites as a finite cluster, including when a CIF provides a unit cell. Use
+``--non-periodic`` when fitting that cluster. The SrFit adapter reads the
+scattering type and Q limits directly from the PDFgui simulation header.
+SrFit derives its internal upper r limit from the final calculation point
+plus half a step. SrReal simulation uses the requested upper limit. Different
+limits can affect the termination ripples even on identical output grids.
 
 SrFit refinement
 ----------------
@@ -190,9 +196,19 @@ When an explicit space group is supplied, the recipe can add symmetry-allowed
 lattice, displacement, and positional variables. Without a space group,
 structural variables remain fixed and the result records a warning.
 
+Explicit scattering type, Q minimum, and Q maximum take precedence over
+corresponding PDF header values. The fit reports a warning for each conflict
+and inherits unspecified values from the header. Q bounds use inverse angstroms.
+
 Optimization uses SciPy bounded least squares with bounds exposed by the SrFit
 recipe. The exported profile contains ``r``, observed PDF, calculated PDF,
-residual, and uncertainty columns.
+residual (observed minus calculated), and sigma on the calculation grid.
+For portable uncertainty input, use four columns in the order ``r G dr dG``.
+SrFit 3.2 interprets a third column alone as ``dr``. SrFit 3.3 and 3.4 interpret it
+as ``dG``. If the selected bank lacks a usable ``dG``, the solver uses unit
+weights and the export records ``NaN`` in the sigma column. An explicit column
+of unit uncertainties remains valid. Non-finite native SrReal predictions
+stop refinement and export even when SrFit substitutes a zero curve.
 
 For multi-phase, multi-data, or multimodal refinements, use the generated plan as
 the starting specification for a version-controlled DiffPy-CMI or SrFit recipe.
