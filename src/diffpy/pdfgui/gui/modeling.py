@@ -13,7 +13,11 @@ from diffpy.pdfgui.gui.aianalysis import AISettingsDialog
 from diffpy.pdfgui.modeling.models import ModelingPlan, ModelingRequest
 from diffpy.pdfgui.modeling.planner import build_modeling_ai_prompt, plan_modeling
 from diffpy.pdfgui.modeling.registry import detect_backends
-from diffpy.pdfgui.modeling.srreal_adapter import SrRealSimulationConfig, simulate_structure_pdf
+from diffpy.pdfgui.modeling.srreal_adapter import (
+    SrRealSimulationConfig,
+    SrRealStructureCache,
+    simulate_structure_pdf,
+)
 
 
 def install_modeling_workbench(frame: wx.Frame) -> None:
@@ -329,6 +333,7 @@ class SrRealSimulationFrame(wx.Frame):
 
     def __init__(self, parent: wx.Window):
         super().__init__(parent, title="SrReal PDF simulation", size=(760, 520))
+        self._structure_cache = SrRealStructureCache()
         panel = wx.Panel(self)
         self.structure = wx.FilePickerCtrl(
             panel,
@@ -418,15 +423,20 @@ class SrRealSimulationFrame(wx.Frame):
 
         def worker() -> None:
             try:
-                result = simulate_structure_pdf(structure, output, config)
-            except (OSError, ValueError, RuntimeError) as error:
-                wx.CallAfter(self._finish, None, str(error))
+                result = simulate_structure_pdf(
+                    structure, output, config, structure_cache=self._structure_cache
+                )
+            except Exception as error:
+                # All worker failures must return control to the window.
+                wx.CallAfter(self._finish, None, str(error) or type(error).__name__)
             else:
                 wx.CallAfter(self._finish, result.to_dict(), "")
 
         threading.Thread(target=worker, name="pdfgui-srreal", daemon=True).start()
 
     def _finish(self, result: dict[str, object] | None, error: str) -> None:
+        if not self:  # The window may have closed while the worker ran.
+            return
         self.run_button.Enable()
         if error:
             self.status.SetLabel(error)

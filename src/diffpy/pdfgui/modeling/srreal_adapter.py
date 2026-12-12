@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import tempfile
@@ -33,10 +34,48 @@ class SrRealSimulationConfig:
     scale: float = 1.0
 
 
+class SrRealStructureCache:
+    """Keep one unmodified CIF structure for a simulation window."""
+
+    def __init__(self):
+        self._entry = None
+
+    @staticmethod
+    def _key(path: Path) -> tuple[Path, bytes] | None:
+        # Bound both the bytes read for the key and the expanded structure kept.
+        if path.suffix.lower() != ".cif":
+            return None
+        size = path.stat().st_size
+        if size > 2 * 1024 * 1024:
+            return None
+        with path.open("rb") as stream:
+            data = stream.read(size + 1)
+        if len(data) != size:
+            raise ValueError("CIF size changed during read")
+        return path, hashlib.sha256(data).digest()
+
+    def load(self, path: Path, loader):
+        key = self._key(path)
+        if key is None:
+            return loader(str(path))
+        entry = self._entry
+        if entry is not None and key == entry[0]:
+            return entry[1].copy()
+
+        structure = loader(str(path))
+        if key != self._key(path):
+            raise ValueError("CIF changed during parsing")
+        # Structure.copy() detaches the cell, positions and displacement tensors.
+        self._entry = (key, structure.copy()) if len(structure) <= 10_000 else None
+        return structure
+
+
 def simulate_structure_pdf(
     structure_file: str | Path,
     output_file: str | Path,
     config: SrRealSimulationConfig | None = None,
+    *,
+    structure_cache: SrRealStructureCache | None = None,
 ) -> SimulationResult:
     """Calculate and atomically save a structure PDF using SrReal."""
 
@@ -61,7 +100,18 @@ def simulate_structure_pdf(
             "diffpy.structure and diffpy.srreal are required for PDF simulation"
         ) from error
 
-    structure = load_structure(str(structure_path))
+    try:
+        if structure_cache is None:
+            structure = load_structure(str(structure_path))
+        else:
+            structure = structure_cache.load(structure_path, load_structure)
+    except Exception as error:
+        # The optional parser's own exception classes do not inherit ValueError.
+        from diffpy.structure import LatticeError, StructureFormatError, SymmetryError
+
+        if not isinstance(error, (StructureFormatError, LatticeError, SymmetryError)):
+            raise
+        raise ValueError(f"Cannot parse structure {structure_path.name}: {error}") from error
     if settings.mode == "debye":
         # Match DebyePDFGenerator(periodic=False) even for a cluster stored in a CIF cell.
         structure = nosymmetry(structure)

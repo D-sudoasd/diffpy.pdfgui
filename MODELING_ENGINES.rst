@@ -179,6 +179,14 @@ SrFit derives its internal upper r limit from the final calculation point
 plus half a step. SrReal simulation uses the requested upper limit. Different
 limits can affect the termination ripples even on identical output grids.
 
+When you change simulation parameters in the same window, PDFgui reuses
+the last CIF structure only if its path and SHA-256 still match. Each run
+gets an independent copy and recalculates G(r). The cache is local to the
+window and holds at most one structure (up to 2 MiB of CIF input and
+10,000 expanded sites). Larger models and other formats are parsed afresh.
+Python callers can pass the same ``SrRealStructureCache`` as the
+``structure_cache`` keyword to ``simulate_structure_pdf`` for repeated runs.
+
 SrFit refinement
 ----------------
 

@@ -219,3 +219,102 @@ def test_simulate_and_fit_preserve_scattering_and_periodicity(tmp_path: Path, mo
     generator = bundle.recipe.pdf.G
     assert generator.getScatteringType() == "N"
     assert generator.getQmax() == pytest.approx(qmax, rel=1e-12)
+
+
+def test_repeat_simulation_uses_contents_and_recomputes_pdf(monkeypatch, tmp_path):
+    import os
+
+    import diffpy.structure as structures
+
+    from diffpy.pdfgui.modeling.srreal_adapter import SrRealStructureCache
+
+    cache = SrRealStructureCache()
+    path = tmp_path / "model.cif"
+    path.write_text(_CIF, encoding="ascii")
+    stamp = path.stat()
+    calls = []
+    original = structures.load_structure
+
+    def record(filename):
+        calls.append(filename)
+        return original(filename)
+
+    monkeypatch.setattr(structures, "load_structure", record)
+
+    def run(label, scale, reuse=True):
+        output = tmp_path / f"{label}.gr"
+        config = SrRealSimulationConfig(q_max=21.0, r_min=0.5, r_max=6.0, r_step=0.05, scale=scale)
+        simulate_structure_pdf(path, output, config, structure_cache=cache if reuse else None)
+        return np.loadtxt(output)
+
+    first = run("first", 1.0)
+    repeated = run("repeated", 2.0)
+    assert len(calls) == 1
+    np.testing.assert_array_equal(repeated[:, 0], first[:, 0])
+    np.testing.assert_allclose(repeated[:, 1], 2 * first[:, 1], rtol=1e-12, atol=1e-12)
+    path.write_text(_CIF.replace("3.5200", "3.7100"), encoding="ascii")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert path.stat().st_size == stamp.st_size
+    changed = run("changed", 1.0)
+    assert len(calls) == 2 and not np.allclose(first[:, 1], changed[:, 1])
+    np.testing.assert_array_equal(changed, run("fresh", 1.0, reuse=False))
+    assert len(calls) == 3
+
+
+def test_structure_cache_isolates_atoms_and_rejects_mid_parse_edits(tmp_path):
+    from diffpy.structure import load_structure
+
+    from diffpy.pdfgui.modeling.srreal_adapter import SrRealStructureCache
+
+    path = tmp_path / "ni.cif"
+    path.write_text(_CIF, encoding="ascii")
+    cache = SrRealStructureCache()
+    first = cache.load(path, load_structure)
+    first[0].xyz[0] = 0.2
+    first[0].U[0, 0] = 0.5
+    second = cache.load(path, load_structure)
+    assert second.lattice is not first.lattice
+    assert second[0].xyz[0] == 0
+    assert second[0].U[0, 0] == pytest.approx(0.005)
+    second[0].xyz[0] = 0.25
+    assert cache.load(path, load_structure)[0].xyz[0] == 0
+
+    def edit(filename):
+        model = load_structure(filename)
+        path.write_text(_CIF, encoding="ascii")
+        return model
+
+    path.write_text(_CIF.replace("3.5200", "3.7100"), encoding="ascii")
+    with pytest.raises(ValueError, match="changed during parsing"):
+        cache.load(path, edit)
+    assert cache.load(path, load_structure).lattice.a == pytest.approx(3.52)
+
+
+def test_structure_cache_skips_large_models_and_non_cif_files(tmp_path):
+    from diffpy.pdfgui.modeling.srreal_adapter import SrRealStructureCache
+
+    cache = SrRealStructureCache()
+    for name, size, sites in [("ni.cif", 1, 10001), ("large.cif", 2097153, 1), ("ni.xyz", 3, 1)]:
+        path = tmp_path / name
+        path.write_bytes(b"x" * size)
+        calls = []
+
+        def load(filename):
+            calls.append(filename)
+            return [None] * sites
+
+        cache.load(path, load)
+        cache.load(path, load)
+        assert calls == [str(path), str(path)]
+
+
+def test_invalid_cif_returns_cli_error_and_preserves_output(tmp_path, capsys):
+    from diffpy.pdfgui.modeling import cli_impl
+
+    path = tmp_path / "invalid.cif"
+    path.write_text("not a crystal structure", encoding="ascii")
+    output = tmp_path / "original.gr"
+    output.write_text("previous", encoding="ascii")
+    assert cli_impl.main(["simulate", str(path), str(output)]) == 2
+    assert "invalid.cif" in capsys.readouterr().err
+    assert output.read_text(encoding="ascii") == "previous"
