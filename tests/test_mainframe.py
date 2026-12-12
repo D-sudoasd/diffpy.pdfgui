@@ -39,6 +39,14 @@ class TestMainFrame(GUITestCase):
         GUITestCase.tearDownClass()
         return
 
+    def test_toolbar_pngs_have_native_tool_size(self):
+        for tool_id in (self.frame.runFitId, self.frame.stopFitId, self.frame.quickPlotId):
+            with self.subTest(tool_id=tool_id):
+                tool = self.frame.toolBar.FindById(tool_id)
+                bitmap = tool.GetNormalBitmap()
+                self.assertTrue(bitmap.IsOk())
+                self.assertEqual(tuple(bitmap.GetSize()), (16, 16))
+
     def test_onRightClick(self):
         "check MainFrame.onRightClick method for context menu"
         # just instantiate the context menu
